@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -19,10 +19,15 @@ import {
   UserRound,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
+  ZapOff,
 } from "lucide-react";
 import "./styles.css";
 
 const API_BASE_URL = window.location.origin;
+
+const DEFAULT_ESP32_IP = "192.168.1.105";
 
 const initialForm = {
   patient_name: "",
@@ -100,32 +105,14 @@ function severityTone(riskLevel) {
 }
 
 async function getPreferredCameraConstraints() {
-  const permissionStream = await navigator.mediaDevices.getUserMedia({
-    video: true,
-    audio: false,
-  });
-  permissionStream.getTracks().forEach((track) => track.stop());
-
-  if (!navigator.mediaDevices?.enumerateDevices) {
-    return {
-      constraints: { facingMode: "environment" },
-      cameraName: "Default camera",
-    };
-  }
-
-  const devices = await navigator.mediaDevices.enumerateDevices();
-  const videoDevices = devices.filter((device) => device.kind === "videoinput");
-
+  // Kept for potential future use — not used for ESP32-CAM flow.
   return {
     constraints: { facingMode: "environment" },
-    cameraName: videoDevices[0]?.label || "Default camera",
+    cameraName: "Default camera",
   };
 }
 
 function App() {
-  const videoRef = useRef(null);
-  const canvasRef = useRef(null);
-  const cameraStreamRef = useRef(null);
   const savedSession = useMemo(() => {
     const rawSession = localStorage.getItem("skin_diagnosis_session");
     return rawSession ? JSON.parse(rawSession) : null;
@@ -149,10 +136,13 @@ function App() {
   const [activeHistorySection, setActiveHistorySection] = useState("needs-review");
   const [reviewDrafts, setReviewDrafts] = useState({});
   const [updatingCaseId, setUpdatingCaseId] = useState(null);
-  const [cameraStream, setCameraStream] = useState(null);
-  const [cameraError, setCameraError] = useState("");
-  const [isCameraOpen, setIsCameraOpen] = useState(false);
-  const [activeCameraName, setActiveCameraName] = useState("");
+
+  // ESP32-CAM state
+  const [esp32Ip, setEsp32Ip] = useState(DEFAULT_ESP32_IP);
+  const [esp32Status, setEsp32Status] = useState("idle"); // idle | checking | online | offline | capturing
+  const [esp32StreamUrl, setEsp32StreamUrl] = useState(null);
+  const [esp32Error, setEsp32Error] = useState("");
+  const esp32ImgRef = useRef(null);
 
   const imagePreview = useMemo(() => {
     if (!form.image) {
@@ -161,17 +151,6 @@ function App() {
     return URL.createObjectURL(form.image);
   }, [form.image]);
 
-  useEffect(() => {
-    if (videoRef.current && cameraStream) {
-      videoRef.current.srcObject = cameraStream;
-    }
-  }, [cameraStream]);
-
-  useEffect(() => {
-    return () => {
-      stopCamera(false);
-    };
-  }, []);
 
   function updateField(name, value) {
     setForm((current) => ({ ...current, [name]: value }));
@@ -187,95 +166,76 @@ function App() {
     };
   }
 
-  async function startCamera() {
-    setCameraError("");
+  // ── ESP32-CAM helpers ────────────────────────────────────────────────
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError("Camera is not supported in this browser.");
-      return;
-    }
+  async function connectEsp32() {
+    setEsp32Error("");
+    setEsp32Status("checking");
+    setEsp32StreamUrl(null);
 
     try {
-      if (cameraStreamRef.current) {
-        stopCamera();
+      const response = await fetch(
+        `${API_BASE_URL}/esp32/stream-check?ip=${encodeURIComponent(esp32Ip)}`,
+      );
+      const data = await response.json();
+
+      if (data.online) {
+        const base = esp32Ip.startsWith("http") ? esp32Ip : `http://${esp32Ip}`;
+        setEsp32StreamUrl(`${base}/stream`);
+        setEsp32Status("online");
+      } else {
+        setEsp32Status("offline");
+        setEsp32Error(
+          `ESP32-CAM at ${esp32Ip} did not respond. Check the IP address, power, and Wi-Fi connection.`,
+        );
+      }
+    } catch {
+      setEsp32Status("offline");
+      setEsp32Error("Could not contact the backend to check ESP32-CAM status.");
+    }
+  }
+
+  async function captureFromEsp32() {
+    setEsp32Error("");
+    setEsp32Status("capturing");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/esp32/capture?ip=${encodeURIComponent(esp32Ip)}`,
+      );
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(
+          errorData.detail ||
+            `ESP32-CAM capture failed (HTTP ${response.status}). Check device connection.`,
+        );
       }
 
-      const preferredCamera = await getPreferredCameraConstraints();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: preferredCamera.constraints,
-        audio: false,
-      });
-      cameraStreamRef.current = stream;
-      setCameraStream(stream);
-      setIsCameraOpen(true);
-      setActiveCameraName(preferredCamera.cameraName);
-    } catch (requestError) {
-      setCameraError(
-        requestError.message ||
-          "Unable to access the camera. Check that a webcam is connected and browser permission is allowed.",
+      const blob = await response.blob();
+      const capturedFile = new File(
+        [blob],
+        `esp32-capture-${Date.now()}.jpg`,
+        { type: "image/jpeg" },
       );
+      updateField("image", capturedFile);
+      setEsp32Status("online");
+    } catch (err) {
+      setEsp32Status("online");
+      setEsp32Error(err.message || "Failed to capture image from ESP32-CAM.");
     }
   }
 
-  function stopCamera(updateState = true) {
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
-      cameraStreamRef.current = null;
-    }
-
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-
-    if (updateState) {
-      setCameraStream(null);
-      setIsCameraOpen(false);
-      setActiveCameraName("");
-    }
+  function disconnectEsp32() {
+    setEsp32StreamUrl(null);
+    setEsp32Status("idle");
+    setEsp32Error("");
   }
 
-  function capturePhoto() {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-
-    if (!video || !canvas) {
-      setCameraError("Camera preview is not ready yet.");
-      return;
-    }
-
-    const width = video.videoWidth || 1280;
-    const height = video.videoHeight || 720;
-    canvas.width = width;
-    canvas.height = height;
-
-    const context = canvas.getContext("2d");
-    context.drawImage(video, 0, 0, width, height);
-
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          setCameraError("Unable to capture image. Please try again.");
-          return;
-        }
-
-        const capturedFile = new File([blob], `camera-capture-${Date.now()}.jpg`, {
-          type: "image/jpeg",
-        });
-        updateField("image", capturedFile);
-        setCameraError("");
-        stopCamera();
-      },
-      "image/jpeg",
-      0.92,
-    );
-  }
+  // ── File upload ──────────────────────────────────────────────────────
 
   function handleImageUpload(file) {
-    if (!file) {
-      return;
-    }
-    stopCamera();
-    setCameraError("");
+    if (!file) return;
     updateField("image", file);
   }
 
@@ -1037,53 +997,124 @@ function App() {
             <small>{form.image ? form.image.name : "JPG or PNG image"}</small>
           </label>
 
-          <div className="camera-panel">
+          {/* ── ESP32-CAM Panel ── */}
+          <div className="camera-panel esp32-panel">
             <div className="camera-panel-header">
               <Camera size={20} />
-              <strong>Camera Capture</strong>
+              <strong>ESP32-CAM Capture</strong>
+              <span className={`esp32-badge esp32-badge-${esp32Status}`}>
+                {esp32Status === "online" || esp32Status === "capturing" ? (
+                  <><Wifi size={13} /> Connected</>
+                ) : esp32Status === "offline" ? (
+                  <><WifiOff size={13} /> Offline</>
+                ) : esp32Status === "checking" ? (
+                  <><Loader2 size={13} className="spin" /> Checking…</>
+                ) : (
+                  <><ZapOff size={13} /> Not connected</>
+                )}
+              </span>
             </div>
+
             <p className="camera-device-status">
-              {activeCameraName
-                ? `Using ${activeCameraName}`
-                : "Use the laptop camera or any connected webcam."}
+              Enter the ESP32-CAM IP address (shown on the Arduino Serial Monitor after boot).
             </p>
 
-            {isCameraOpen ? (
-              <>
-                <video
-                  ref={videoRef}
+            <div className="esp32-ip-row">
+              <input
+                type="text"
+                className="esp32-ip-input"
+                value={esp32Ip}
+                onChange={(e) => setEsp32Ip(e.target.value.trim())}
+                placeholder="e.g. 192.168.1.105"
+                aria-label="ESP32-CAM IP address"
+              />
+              {esp32Status === "idle" || esp32Status === "offline" ? (
+                <button
+                  className="camera-button primary"
+                  type="button"
+                  onClick={connectEsp32}
+                  disabled={!esp32Ip}
+                >
+                  <Wifi size={16} />
+                  Connect
+                </button>
+              ) : (
+                <button
+                  className="camera-button"
+                  type="button"
+                  onClick={disconnectEsp32}
+                >
+                  <WifiOff size={16} />
+                  Disconnect
+                </button>
+              )}
+            </div>
+
+            {/* Live MJPEG stream preview — img tag bypasses CORS for display */}
+            {esp32StreamUrl && (
+              <div className="esp32-stream-wrap">
+                <img
+                  ref={esp32ImgRef}
                   className="camera-preview"
-                  autoPlay
-                  muted
-                  playsInline
+                  src={esp32StreamUrl}
+                  alt="ESP32-CAM live stream"
+                  onError={() => {
+                    setEsp32Error("Stream lost. Check device connection and refresh.");
+                    setEsp32Status("offline");
+                    setEsp32StreamUrl(null);
+                  }}
                 />
                 <div className="camera-actions">
-                  <button className="camera-button primary" type="button" onClick={capturePhoto}>
-                    <Camera size={18} />
-                    Capture Photo
+                  <button
+                    className="camera-button primary"
+                    type="button"
+                    onClick={captureFromEsp32}
+                    disabled={esp32Status === "capturing"}
+                  >
+                    {esp32Status === "capturing" ? (
+                      <Loader2 size={16} className="spin" />
+                    ) : (
+                      <Camera size={16} />
+                    )}
+                    {esp32Status === "capturing" ? "Capturing…" : "Capture Snapshot"}
                   </button>
-                  <button className="camera-button" type="button" onClick={stopCamera}>
-                    <VolumeX size={18} />
-                    Stop Camera
+                  <button
+                    className="camera-button"
+                    type="button"
+                    onClick={captureFromEsp32}
+                    disabled={esp32Status === "capturing"}
+                  >
+                    <RefreshCw size={16} />
+                    Retake
                   </button>
                 </div>
-              </>
-            ) : (
-              <button className="camera-button primary" type="button" onClick={startCamera}>
-                <Camera size={18} />
-                Start Camera
-              </button>
+              </div>
             )}
 
-            {form.image && (
-              <button className="camera-button" type="button" onClick={startCamera}>
-                <RefreshCw size={18} />
-                Retake With Camera
-              </button>
+            {esp32Status === "checking" && !esp32StreamUrl && (
+              <div className="esp32-connecting">
+                <Loader2 size={28} className="spin" />
+                <span>Connecting to ESP32-CAM at {esp32Ip}…</span>
+              </div>
             )}
 
-            {cameraError && <p className="error-message">{cameraError}</p>}
-            <canvas ref={canvasRef} className="hidden-canvas" />
+            {form.image && form.image.name.startsWith("esp32-") && (
+              <p className="esp32-captured-label">
+                ✓ Snapshot captured: <strong>{form.image.name}</strong>
+              </p>
+            )}
+
+            {esp32Error && <p className="error-message">{esp32Error}</p>}
+
+            <div className="esp32-help">
+              <small>
+                <strong>ESP32-CAM setup:</strong> Flash with the{" "}
+                <em>CameraWebServer</em> sketch in Arduino IDE. Set your Wi-Fi credentials,
+                upload, then read the IP from the Serial Monitor (115200 baud).
+                The stream URL will be <code>http://&lt;ip&gt;/stream</code> and
+                the snapshot URL <code>http://&lt;ip&gt;/capture</code>.
+              </small>
+            </div>
           </div>
 
           {error && <p className="error-message">{error}</p>}

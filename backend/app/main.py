@@ -1,9 +1,9 @@
 from sqlite3 import IntegrityError
 import os
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import requests
 
@@ -120,6 +120,45 @@ def health_check() -> dict:
         "message": "AI Skin Diagnosis API is running",
         "docs": "/docs",
     }
+
+
+@app.get("/esp32/capture")
+def esp32_capture(ip: str = Query(..., description="ESP32-CAM IP address, e.g. 192.168.1.105")) -> Response:
+    """
+    Proxy a JPEG snapshot from the ESP32-CAM.
+    The browser calls this endpoint to avoid direct CORS issues with the ESP32-CAM.
+    The ESP32-CAM must be running the CameraWebServer sketch and reachable from the server.
+    """
+    base = ip if ip.startswith("http") else f"http://{ip}"
+    capture_url = f"{base}/capture"
+    try:
+        esp_response = requests.get(capture_url, timeout=10, stream=False)
+        esp_response.raise_for_status()
+    except requests.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach ESP32-CAM at {capture_url}: {exc}",
+        )
+    return Response(
+        content=esp_response.content,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-cache, no-store"},
+    )
+
+
+@app.get("/esp32/stream-check")
+def esp32_stream_check(ip: str = Query(..., description="ESP32-CAM IP address")) -> dict:
+    """
+    Verify that the ESP32-CAM is reachable by requesting a single JPEG frame.
+    Returns {"online": true} if the device responds, {"online": false} otherwise.
+    """
+    base = ip if ip.startswith("http") else f"http://{ip}"
+    try:
+        r = requests.get(f"{base}/capture", timeout=5)
+        r.raise_for_status()
+        return {"online": True, "ip": ip}
+    except requests.RequestException:
+        return {"online": False, "ip": ip}
 
 
 @app.get("/app")

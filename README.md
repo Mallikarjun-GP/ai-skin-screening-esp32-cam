@@ -7,7 +7,8 @@ Its domain is medical AI / healthcare software, focused on image-based machine l
 ## Core Features
 
 - React + Vite patient web interface
-- Skin-image upload and browser camera capture
+- **ESP32-CAM live stream and snapshot capture** (replaces laptop webcam)
+- File upload fallback (JPG/PNG)
 - FastAPI backend with authentication
 - TensorFlow/Keras model integration with fallback demo prediction
 - Six supported classes: Atopic Dermatitis, Contact Dermatitis, Eczema, Scabies, Seborrheic Dermatitis, and Tinea Corporis
@@ -16,6 +17,18 @@ Its domain is medical AI / healthcare software, focused on image-based machine l
 - SQLite storage for users, cases, predictions, uploaded images, and doctor review status
 - Optional browser voice report for the generated screening summary
 - Optional Telegram bot for submitting phone-captured skin images to the same backend
+
+## ESP32-CAM Setup
+
+Flash the **CameraWebServer** sketch from Arduino IDE examples onto your ESP32-CAM module:
+
+1. Open Arduino IDE → File → Examples → ESP32 → Camera → `CameraWebServer`
+2. Set `CAMERA_MODEL_AI_THINKER` (or your board variant) and enter your Wi-Fi SSID/password
+3. Upload and open the Serial Monitor at **115200 baud** — the IP address is printed on boot
+4. In the web app, enter that IP (e.g. `192.168.1.105`) in the ESP32-CAM panel and click **Connect**
+5. The live MJPEG stream appears; click **Capture Snapshot** to grab a still for the AI screening
+
+The backend proxies the snapshot request through `GET /esp32/capture?ip=<ip>` to avoid browser CORS restrictions.
 
 ## Project Structure
 
